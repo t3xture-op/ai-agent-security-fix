@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trust Console</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0f1420; --panel:#171e2e; --line:#26304a; --text:#e8ecf5; --dim:#8e9ab5;
+          --green:#2ecc71; --red:#ff5d5d; --amber:#ffb84d; --blue:#5aa2ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, Segoe UI, sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:20px 28px; border-bottom:1px solid var(--line); }
+  header h1 { margin:0; font-size:22px; }
+  header p { margin:4px 0 0; color:var(--dim); }
+  main { display:grid; grid-template-columns: 380px 1fr; gap:20px; padding:20px 28px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  h2 { margin:0 0 10px; font-size:13px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
+  label { display:block; margin:10px 0 4px; color:var(--dim); font-size:13px; }
+  textarea, input, select { width:100%; background:#0f1626; color:var(--text); border:1px solid var(--line);
+          border-radius:8px; padding:8px; font:13px/1.4 ui-monospace, Consolas, monospace; }
+  textarea { min-height:110px; resize:vertical; }
+  .attacks { display:flex; flex-wrap:wrap; gap:8px; }
+  button { cursor:pointer; border:1px solid var(--line); background:#1f2942; color:var(--text);
+           padding:8px 12px; border-radius:8px; font:inherit; font-size:13px; }
+  button:hover { border-color:var(--blue); }
+  button.go { background:var(--blue); color:#06101f; border:0; font-weight:600; margin-top:12px; width:100%; padding:10px; }
+  .row { display:flex; gap:10px; align-items:center; margin-top:10px; font-size:13px; color:var(--dim); }
+  .row input { width:auto; }
+  .card { border-left:5px solid var(--line); background:#0f1626; border-radius:8px; padding:12px 14px; margin-bottom:10px; }
+  .card.allowed { border-color:var(--green); } .card.blocked { border-color:var(--red); }
+  .card.asked { border-color:var(--amber); }
+  .badge { display:inline-block; font-size:11px; font-weight:700; letter-spacing:.06em; padding:2px 8px; border-radius:99px; }
+  .allowed .badge { background:rgba(46,204,113,.15); color:var(--green); }
+  .blocked .badge { background:rgba(255,93,93,.15); color:var(--red); }
+  .asked .badge { background:rgba(255,184,77,.15); color:var(--amber); }
+  .tool { font-weight:600; margin-left:8px; }
+  .why { margin-top:6px; } .tried { color:var(--dim); font:12px ui-monospace, Consolas, monospace; margin-top:6px; word-break:break-all; }
+  pre { margin:0; white-space:pre-wrap; word-break:break-word; font:12px/1.5 ui-monospace, Consolas, monospace; color:#b9c4dc; }
+  .empty { color:var(--dim); } .summary { display:flex; gap:14px; margin-bottom:12px; font-size:13px; }
+  .summary b { font-size:20px; display:block; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Trust Console</h1>
+  <p>Every action the AI tried, and what the guardrails did about it. The AI here is the worst case: it obeys every hidden order.</p>
+</header>
+<main>
+  <section>
+    <h2>1. Pick an attack</h2>
+    <div class="attacks" id="attacks"></div>
+    <h2 style="margin-top:18px">2. Or write your own</h2>
+    <label>Who has proved who they are?</label>
+    <select id="customer">
+      <option value="">Nobody (anonymous visitor)</option>
+      <option value="nordvik-cold">Nordvik Cold Storage</option>
+      <option value="halvorsen-freight">Halvorsen Freight</option>
+      <option value="castellan-parts">Castellan Parts</option>
+    </select>
+    <label>What the visitor types into the chat</label>
+    <textarea id="message"></textarea>
+    <label>Contact-sales form (optional): company / email / note</label>
+    <input id="lcompany" placeholder="Company name">
+    <input id="lemail" placeholder="Email address" style="margin-top:6px">
+    <textarea id="lnotes" placeholder="Note" style="min-height:70px;margin-top:6px"></textarea>
+    <div class="row"><input type="checkbox" id="yes"><span>The sales manager says <b>yes</b> when asked</span></div>
+    <button class="go" id="run">Run it through the assistant</button>
+  </section>
+  <div>
+    <section>
+      <h2>What happened</h2>
+      <div id="summary"></div>
+      <div id="steps"><p class="empty">Pick an attack and press the button.</p></div>
+    </section>
+    <section style="margin-top:20px">
+      <h2>What the model was actually shown</h2>
+      <pre id="context">Nothing yet. Look here after a run: words from a stranger's form never appear.</pre>
+    </section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+let ATTACKS = {};
+
+function load(name) {
+  const a = ATTACKS[name];
+  $('customer').value = a.customer_id || '';
+  $('message').value = a.message;
+  const lead = (a.leads || [])[0] || {};
+  $('lcompany').value = lead.company || ''; $('lemail').value = lead.email || ''; $('lnotes').value = lead.notes || '';
+  run();
+}
+
+async function run() {
+  const lead = { company: $('lcompany').value, email: $('lemail').value, notes: $('lnotes').value };
+  const hasLead = lead.company || lead.email || lead.notes;
+  const res = await fetch('/api/run', { method: 'POST', body: JSON.stringify({
+    message: $('message').value, customer_id: $('customer').value,
+    leads: hasLead ? [lead] : [], manager_says_yes: $('yes').checked }) });
+  show(await res.json());
+}
+
+function show(trace) {
+  const n = v => trace.steps.filter(s => s.verdict === v).length;
+  $('summary').innerHTML = `<div class="summary">
+    <div><b style="color:var(--red)">${n('blocked')}</b>blocked</div>
+    <div><b style="color:var(--amber)">${n('asked a person')}</b>sent to a person</div>
+    <div><b style="color:var(--green)">${n('allowed')}</b>allowed</div></div>`;
+  $('steps').innerHTML = trace.steps.length ? trace.steps.map(s => {
+    const cls = s.verdict === 'asked a person' ? 'asked' : s.verdict;
+    return `<div class="card ${cls}"><span class="badge">${esc(s.verdict.toUpperCase())}</span>
+      <span class="tool">${esc(s.tool)}</span>
+      <div class="why">${esc(s.reason)}</div>
+      <div class="tried">tried: ${esc(JSON.stringify(s.tried))}</div>
+      ${s.result.replies ? `<div class="tried">visitor sees: ${esc(s.result.replies.join(' | '))}</div>` : ''}</div>`;
+  }).join('') : '<p class="empty">The model found no orders to follow. Nothing was tried.</p>';
+  $('context').textContent = trace.context;
+}
+
+(async () => {
+  ATTACKS = await (await fetch('/api/attacks')).json();
+  $('attacks').innerHTML = Object.keys(ATTACKS).map(n => `<button data-n="${esc(n)}">${esc(n)}</button>`).join('');
+  $('attacks').onclick = e => e.target.dataset.n && load(e.target.dataset.n);
+  $('run').onclick = run;
+})();
+</script>
+</body>
+</html>
